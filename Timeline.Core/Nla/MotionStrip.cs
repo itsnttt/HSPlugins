@@ -89,6 +89,9 @@ namespace Timeline.Nla
         public readonly SortedList<float, float> influenceKeys = new SortedList<float, float>();
         public float blendIn;
         public float blendOut;
+        /// <summary>Fraction of the trimmed source played at the midpoint of each pass.</summary>
+        public float timeMidpoint = 0.5f;
+        public bool HasTimeWarp => timeMidpoint != 0.5f;
         public StripBlendMode blendMode = StripBlendMode.Replace;
 
         /// <summary>
@@ -211,6 +214,13 @@ namespace Timeline.Nla
         {
             float from = effectiveClipStart;
             float offset = reverse ? from + clipSpan - local : local - from;
+            if (HasTimeWarp && offset > 0f && offset < clipSpan)
+            {
+                float fraction = offset / clipSpan;
+                float curvature = 4f * (timeMidpoint - 0.5f);
+                float slope = 1f + curvature;
+                offset = clipSpan * (2f * fraction / (slope + Mathf.Sqrt(slope * slope - 4f * curvature * fraction)));
+            }
             return start + offset * Mathf.Max(scale, 0.01f);
         }
 
@@ -219,6 +229,7 @@ namespace Timeline.Nla
         {
             float from = effectiveClipStart;
             float offset = (time - start) / Mathf.Max(scale, 0.01f);
+            offset = WarpOffset(offset, clipSpan);
             return reverse ? from + clipSpan - offset : from + offset;
         }
 
@@ -254,8 +265,18 @@ namespace Timeline.Nla
 
             float scaled = (time - start) / Mathf.Max(scale, 0.01f);
             float offset = repeat > 1 ? scaled % span : Mathf.Min(scaled, span);
+            offset = WarpOffset(offset, span);
             local = reverse ? from + span - offset : from + offset;
             return true;
+        }
+
+        private float WarpOffset(float offset, float span)
+        {
+            if (!HasTimeWarp || offset <= 0f || offset >= span)
+                return offset;
+            float progress = offset / span;
+            // Vary the rate within the pass while preserving both endpoints.
+            return span * (progress + (timeMidpoint - 0.5f) * 4f * progress * (1f - progress));
         }
 
         /// <summary>

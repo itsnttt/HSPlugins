@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using KKAPI.Utilities;
 using Studio;
 using Timeline.Nla;
 using Timeline.View;
@@ -419,6 +420,7 @@ namespace Timeline
                     new MenuItem { label = "Duplicate", kb = "Shift+D", disabled = none, act = () => T.DuplicateSelectedStrips(false) },
                     new MenuItem { label = "Duplicate linked", disabled = none, act = () => T.DuplicateSelectedStrips(true) },
                     new MenuItem { label = "Crossfade overlap", disabled = T._selectedStrips.Count != 2, act = CrossfadeStrips },
+                    new MenuItem { label = "Match root position", disabled = T._selectedStrips.Count != 2, act = MatchStripRoot },
                     new MenuItem { label = "Split at playhead", kb = "Y", disabled = none, act = () => T.SplitStrip(s, FrameSnap(T._playbackTime)) },
                     new MenuItem { label = "Mute or unmute", kb = "H", disabled = none, act = () => ToggleSelectedStrips() },
                     new MenuItem { label = "Delete", kb = "X", disabled = none, act = () => T.RemoveSelectedStrips() },
@@ -427,7 +429,18 @@ namespace Timeline
                     new MenuItem { sep = true },
                     new MenuItem { label = "Rename clip…", disabled = none, act = () => RenameDialog("Rename clip", s.clip.name, v => T.RenameClip(s.clip, v)) },
                     new MenuItem { label = "Make single user", disabled = none || T.UsersOf(s.clip) < 2, act = () => T.MakeSingleUser(s) },
+                    new MenuItem { label = "Export motion clip…", disabled = !CanExportMotionClip(s), act = () => TransferMotionClip(s, null, 0f, -1) },
                     new MenuItem { label = "Repeat", disabled = none, sub = repeats },
+                    new MenuItem
+                    {
+                        label = "Strip timing", disabled = none || T.LaneLocked(s) || T._tweakStrip == s,
+                        sub = new List<MenuItem>
+                        {
+                            new MenuItem { label = "Constant speed", check = s?.timeMidpoint == 0.5f, act = () => EditStrip(() => s.timeMidpoint = 0.5f) },
+                            new MenuItem { label = "Speed up", check = s?.timeMidpoint == 0.25f, act = () => EditStrip(() => s.timeMidpoint = 0.25f) },
+                            new MenuItem { label = "Slow down", check = s?.timeMidpoint == 0.75f, act = () => EditStrip(() => s.timeMidpoint = 0.75f) }
+                        }
+                    },
                     new MenuItem { label = "Blend", disabled = none, sub = blends }
                 };
             }
@@ -435,7 +448,20 @@ namespace Timeline
             private void CrossfadeStrips()
             {
                 if (T.CrossfadeSelectedStrips(out string message))
+                {
+                    T.RefreshInterpolation();
                     Touch();
+                }
+                Toast(message);
+            }
+
+            private void MatchStripRoot()
+            {
+                if (T.MatchSelectedStripRoot(out string message))
+                {
+                    T.RefreshInterpolation();
+                    Touch();
+                }
                 Toast(message);
             }
 
@@ -455,6 +481,7 @@ namespace Timeline
                     clips.Add(new MenuItem { label = clip.name + (users == 0 ? "  (unused)" : ""), act = () => T.AddClipStrip(captured, t, r.lane) });
                 }
                 items.Add(new MenuItem { label = "Add a strip of", disabled = clips.Count == 0, sub = clips.Count == 0 ? null : clips });
+                items.Add(new MenuItem { label = "Import motion clip here…", disabled = owner == null, act = () => TransferMotionClip(null, owner, t, r.lane) });
                 if (real)
                 {
                     items.Add(new MenuItem { label = "Rename…", act = () => RenameDialog("Rename lane", lane != null ? lane.name : "", v => EditLane(r, l => l.name = v.Trim())) });
@@ -476,6 +503,40 @@ namespace Timeline
                     items.Add(new MenuItem { label = "Delete an unused clip", sub = delete });
                 }
                 return items;
+            }
+
+            private void TransferMotionClip(MotionStrip source, ObjectCtrlInfo destination, float time, int lane, bool pose = false, bool savePose = false)
+            {
+                bool import = source == null && !savePose;
+                var flags = OpenFileDialog.OpenSaveFileDialgueFlags.OFN_EXPLORER;
+                if (import)
+                    flags |= OpenFileDialog.OpenSaveFileDialgueFlags.OFN_FILEMUSTEXIST;
+                string title = pose ? (import ? "Key saved pose" : "Save pose") : (import ? "Import motion clip" : "Export motion clip");
+                string extension = pose ? "tlpose" : "tlclip";
+                string[] files = OpenFileDialog.ShowDialog(title, _singleFilesFolder,
+                    "Timeline " + (pose ? "Pose" : "Motion Clip") + " (*." + extension + ")|*." + extension, extension, flags);
+                if (files == null || files.Length == 0 || string.IsNullOrEmpty(files[0]))
+                    return;
+
+                try
+                {
+                    if (savePose)
+                        T.ExportPose(files[0]);
+                    else if (import)
+                        T.ImportMotionClip(files[0], destination, time, lane, pose);
+                    else
+                        T.ExportMotionClip(source, files[0]);
+                    if (import)
+                        T.RefreshInterpolation();
+                    Touch();
+                    Toast(pose ? (import ? "Pose keyed at the playhead." : "Pose saved.") :
+                        (import ? "Motion clip imported." : "Motion clip exported."));
+                }
+                catch (Exception e)
+                {
+                    Logger.LogWarning(e);
+                    Toast(e.Message);
+                }
             }
 
             /// <summary>The keys row's menu: how the object's own keys blend over its lanes, Blender's action blending.</summary>

@@ -508,18 +508,170 @@ namespace Timeline
             RecordUndo("Add strip");
             ObjectCtrlInfo owner = OwnerOf(clip);
             var strip = new MotionStrip { clip = clip, owner = owner, start = Mathf.Max(0f, time), lane = lane };
-            if (lane < 0 || OverlapsInLane(strip, lane))
+            if (lane < 0 || LaneLocked(owner, lane) || OverlapsInLane(strip, lane))
             {
                 for (int l = 0; l <= TopLane(owner) + 1; ++l)
                 {
                     strip.lane = l;
-                    if (OverlapsInLane(strip, l) == false)
+                    if (!LaneLocked(owner, l) && !OverlapsInLane(strip, l))
                         break;
                 }
             }
             _strips.Add(strip);
             SelectStrip(strip, false);
             UpdateGrid();
+        }
+
+        private static bool PortableTransformChannel(string owner, string id)
+        {
+            return owner == _ownerId &&
+                (id == "guideObjectPos" || id == "guideObjectRot" || id == "guideObjectScale");
+        }
+
+        private static bool CanExportMotionClip(MotionStrip strip)
+        {
+            return strip?.owner != null && strip.clip != null && strip.clip.channels.Count > 0 &&
+                strip.clip.channels.All(channel => channel.target != null && channel.target.oci == strip.owner &&
+                    channel.target.parameter is GuideObject && channel.keyframes.Count > 0 &&
+                    PortableTransformChannel(channel.target.owner, channel.target.id));
+        }
+
+        private void ExportMotionClip(MotionStrip strip, string path)
+        {
+            if (!CanExportMotionClip(strip) || (_tweakStrip != null && _tweakStrip.clip == strip.clip))
+                throw new InvalidOperationException("Finish editing and use a clip containing only GuideObject position, rotation or scale tracks.");
+
+            WritePortableClip(strip.clip, strip.owner, path, false);
+        }
+
+        private void ExportPose(string path)
+        {
+            ObjectCtrlInfo source = _selectedOCI;
+            if (source == null)
+                throw new InvalidOperationException("Select the pose's object in the Workspace.");
+            var pose = new MotionClip { name = System.IO.Path.GetFileNameWithoutExtension(path), length = 1f };
+            foreach (Interpolable track in _selectedInterpolables.Distinct())
+            {
+                if (track.oci != source || !(track.parameter is GuideObject) || !PortableTransformChannel(track.owner, track.id))
+                    continue;
+                var channel = new ClipChannel(track);
+                channel.keyframes.Add(0f, new Keyframe(track.GetValue(), track, AnimationCurve.Linear(0f, 0f, 1f, 1f)));
+                pose.channels.Add(channel);
+            }
+            if (pose.channels.Count == 0)
+                throw new InvalidOperationException("Select GuideObject position, rotation or scale channels to store in the pose.");
+            WritePortableClip(pose, source, path, true);
+        }
+
+        private static void WritePortableClip(MotionClip clip, ObjectCtrlInfo owner, string path, bool pose)
+        {
+            using (var buffer = new System.IO.MemoryStream())
+            {
+                var writer = new XmlTextWriter(buffer, System.Text.Encoding.UTF8);
+                writer.Formatting = Formatting.Indented;
+                writer.WriteStartElement(pose ? "timelinePose" : "timelineMotionClip");
+                writer.WriteAttributeString("version", "1");
+                writer.WriteAttributeString("name", clip.name);
+                writer.WriteAttributeString("objectType", owner.GetType().FullName);
+                writer.WriteAttributeString("length", XmlConvert.ToString(clip.length));
+                var objects = new List<KeyValuePair<int, ObjectCtrlInfo>>
+                {
+                    new KeyValuePair<int, ObjectCtrlInfo>(0, owner)
+                };
+                WriteClipChannels(writer, clip, objects, null);
+                writer.WriteEndElement();
+                writer.Flush();
+                using (var stream = new System.IO.FileStream(path, System.IO.FileMode.CreateNew))
+                    buffer.WriteTo(stream);
+            }
+        }
+
+        private void ImportMotionClip(string path, ObjectCtrlInfo destination, float time, int lane, bool pose = false)
+        {
+            if (destination?.guideObject?.transformTarget == null || _tweakStrip != null)
+                throw new InvalidOperationException("Choose a destination object and finish editing clip keys first.");
+
+            var document = new XmlDocument();
+            // The default reader prohibits DTDs on both the legacy and newer runtimes.
+            using (XmlReader reader = XmlReader.Create(path, new XmlReaderSettings { XmlResolver = null }))
+                document.Load(reader);
+            XmlElement root = document.DocumentElement;
+            if (root == null || root.Name != (pose ? "timelinePose" : "timelineMotionClip") || root.GetAttribute("version") != "1")
+                throw new InvalidOperationException("This file is not a supported Timeline " + (pose ? "pose." : "motion clip."));
+            if (root.GetAttribute("objectType") != destination.GetType().FullName)
+                throw new InvalidOperationException("The destination must be the same Studio object type as the source.");
+            float length = XmlConvert.ToSingle(root.GetAttribute("length"));
+            if (length <= 0f || float.IsInfinity(length) || float.IsNaN(length))
+                throw new InvalidOperationException("The clip has an invalid duration.");
+
+            var targets = new HashSet<int>();
+            MotionClip clip = ReadClip(root, UniqueClipName(root.GetAttribute("name")), length, null, node =>
+            {
+                string owner = node.Attributes["owner"]?.Value;
+                string id = node.Attributes["id"]?.Value;
+                if (!PortableTransformChannel(owner, id))
+                    throw new InvalidOperationException("The file contains a channel that cannot be rebound.");
+                string relativePath = node.Attributes["guideObjectPath"]?.Value;
+                Transform rootTransform = destination.guideObject.transformTarget;
+                Transform transform = relativePath == null ? null :
+                    (relativePath.Length == 0 ? rootTransform : rootTransform.Find(relativePath));
+                if (transform == null)
+                    throw new InvalidOperationException("Missing guide path: " + relativePath);
+                GuideObject guide = destination.guideObject;
+                if (relativePath.Length != 0 && !_allGuideObjects.TryGetValue(transform, out guide))
+                    throw new InvalidOperationException("Missing guide control: " + relativePath);
+                InterpolableModel model = GetModel(owner, id);
+                if (model == null)
+                    throw new InvalidOperationException("Missing Timeline channel: " + id);
+                if (HasAnySplit(guide, owner, id))
+                    throw new InvalidOperationException("Combine the destination's split axes first: " + relativePath + " / " + id);
+                var candidate = new Interpolable(destination, guide, model);
+                int key = candidate.GetHashCode();
+                if (!targets.Add(key))
+                    throw new InvalidOperationException("Duplicate clip channel: " + relativePath + " / " + id);
+                if (!_interpolables.TryGetValue(key, out Interpolable existing))
+                    return candidate;
+                if (!existing.enabled)
+                    throw new InvalidOperationException("Enable the destination channel first: " + relativePath + " / " + id);
+                return existing;
+            });
+            if (clip == null || clip.channels.Count != targets.Count || clip.channels.Any(channel =>
+                channel.keyframes.Keys.Any(key => key < 0f || float.IsNaN(key) || float.IsInfinity(key))))
+                throw new InvalidOperationException("The file has empty channels or invalid key times.");
+            if (pose && clip.channels.Any(channel => channel.keyframes.Count != 1 || channel.keyframes.Keys[0] != 0f))
+                throw new InvalidOperationException("A pose must have exactly one value per channel.");
+
+            RecordUndo(pose ? "Apply saved pose" : "Import motion clip");
+            foreach (ClipChannel channel in clip.channels)
+            {
+                int key = channel.target.GetHashCode();
+                if (_interpolables.ContainsKey(key))
+                    continue;
+                _interpolables.Add(key, channel.target);
+                _interpolablesTree.AddLeaf(channel.target);
+            }
+            if (pose)
+            {
+                foreach (ClipChannel channel in clip.channels)
+                {
+                    Interpolable track = channel.target;
+                    Keyframe existing = FindOccupant(track, time, null);
+                    if (existing != null)
+                        existing.value = channel.keyframes.Values[0].value;
+                    else
+                    {
+                        track.keyframes.Add(time, new Keyframe(channel.keyframes.Values[0], track));
+                        HandleMath.Convert(track.keyframes);
+                    }
+                }
+                UpdateGrid();
+            }
+            else
+            {
+                AddToLibrary(clip);
+                AddClipStrip(clip, time, lane);
+            }
+            UpdateInterpolablesView();
         }
 
         /// <summary>
@@ -536,6 +688,11 @@ namespace Timeline
             if (strip.repeat > 1)
             {
                 Logger.LogMessage("A repeating strip cannot be split. Set its repeat back to 1, or merge it first.");
+                return;
+            }
+            if (strip.HasTimeWarp)
+            {
+                Logger.LogMessage("Set strip timing to Constant speed before splitting.");
                 return;
             }
 
@@ -595,6 +752,7 @@ namespace Timeline
                 influence = strip.influence,
                 blendIn = strip.blendIn,
                 blendOut = strip.blendOut,
+                timeMidpoint = strip.timeMidpoint,
                 blendMode = strip.blendMode,
                 clipStart = strip.clipStart,
                 clipEnd = strip.clipEnd
@@ -604,11 +762,6 @@ namespace Timeline
             return copy;
         }
 
-        /// <summary>
-        /// A second placement straight after this one, playing exactly what it plays: with a clip of its
-        /// own (Blender's Duplicate), or sharing this one's, so editing either edits both (its Linked
-        /// Duplicate).
-        /// </summary>
         private bool CrossfadeSelectedStrips(out string message)
         {
             if (_selectedStrips.Count != 2)
@@ -670,6 +823,83 @@ namespace Timeline
             return true;
         }
 
+        private bool MatchSelectedStripRoot(out string message)
+        {
+            if (_selectedStrips.Count != 2 || _tweakStrip != null)
+            {
+                message = "Select two strips and finish editing clip keys first.";
+                return false;
+            }
+
+            MotionStrip outgoing = _selectedStrips.OrderBy(strip => strip.start).First();
+            MotionStrip incoming = _selectedStrips.First(strip => strip != outgoing);
+            if (incoming.owner == null || outgoing.owner != incoming.owner || incoming.start <= outgoing.start ||
+                !outgoing.enabled || !incoming.enabled || LaneLocked(incoming) ||
+                outgoing.clip == null || incoming.clip == null)
+            {
+                message = "Select two enabled strips of the same object with different start times and unlock the incoming lane.";
+                return false;
+            }
+
+            ClipChannel from = RootPositionChannel(outgoing);
+            ClipChannel to = RootPositionChannel(incoming);
+            float outgoingTime;
+            if (incoming.start >= outgoing.end)
+                outgoingTime = outgoing.reverse ? outgoing.effectiveClipStart : outgoing.effectiveClipEnd;
+            else if (!outgoing.TryLocalTime(incoming.start, out outgoingTime))
+            {
+                message = "The first strip has no animation at the match point.";
+                return false;
+            }
+
+            if (!incoming.TryLocalTime(incoming.start, out float incomingTime) ||
+                !TrySampleRootPosition(from, outgoingTime, out Vector3 fromPosition) ||
+                !TrySampleRootPosition(to, incomingTime, out Vector3 toPosition))
+            {
+                message = "Both clips need a combined Position track on the object's root.";
+                return false;
+            }
+
+            Vector3 offset = fromPosition - toPosition;
+            if (offset.sqrMagnitude < 0.00000001f)
+            {
+                message = "Root positions already match.";
+                return false;
+            }
+
+            // Translate the keys in an independent clip. Relative handle offsets and linked
+            // copies of the original clip keep their shape.
+            MotionClip copy = incoming.clip.Copy(UniqueClipName(incoming.clip.name + " matched"));
+            foreach (Keyframe key in copy.channels[incoming.clip.channels.IndexOf(to)].keyframes.Values)
+                key.value = (Vector3)key.value + offset;
+            RecordUndo("Match strip root position");
+            incoming.clip = copy;
+            _clips.Add(copy);
+            UpdateGrid();
+            message = "Matched root position on a new clip.";
+            return true;
+        }
+
+        private static ClipChannel RootPositionChannel(MotionStrip strip)
+        {
+            return strip.clip.channels.FirstOrDefault(channel => channel.target != null &&
+                channel.target.enabled && channel.target.owner == _ownerId && channel.target.id == "guideObjectPos" &&
+                ReferenceEquals(channel.target.parameter, strip.owner.guideObject) && channel.keyframes.Count > 0 &&
+                channel.keyframes.Values.All(key => key.value is Vector3));
+        }
+
+        private static bool TrySampleRootPosition(ClipChannel channel, float time, out Vector3 position)
+        {
+            if (channel != null && MotionStrip.TrySample(channel.keyframes, time, out StripSample sample))
+            {
+                position = Vector3.LerpUnclamped((Vector3)sample.left, (Vector3)sample.right, sample.factor);
+                return true;
+            }
+            position = Vector3.zero;
+            return false;
+        }
+
+        /// <summary>Duplicates the selection with independent or shared clips.</summary>
         private void DuplicateSelectedStrips(bool linked)
         {
             MotionStrip[] sources = _selectedStrips.ToArray();
@@ -783,6 +1013,11 @@ namespace Timeline
         /// </summary>
         private void EnterTweakMode(MotionStrip strip)
         {
+            if (strip.HasTimeWarp)
+            {
+                Logger.LogMessage("Set strip timing to Constant speed before editing its clip keys.");
+                return;
+            }
             if (_tweakStrip != null)
                 ExitTweakMode();
             if (strip.clip == null)
@@ -875,6 +1110,11 @@ namespace Timeline
             List<MotionStrip> usable = strips.Where(s => s != null && s.clip != null).ToList();
             if (usable.Count < 2)
                 return;
+            if (usable.Any(strip => strip.HasTimeWarp))
+            {
+                Logger.LogMessage("Set strip timing to Constant speed before merging.");
+                return;
+            }
             if (usable.Any(s => s.owner != usable[0].owner))
             {
                 Logger.LogMessage("Only strips of the same object can be merged: each object has a stack of its own.");
@@ -1105,6 +1345,8 @@ namespace Timeline
                 writer.WriteAttributeString("influence", XmlConvert.ToString(strip.influence));
                 writer.WriteAttributeString("blendIn", XmlConvert.ToString(strip.blendIn));
                 writer.WriteAttributeString("blendOut", XmlConvert.ToString(strip.blendOut));
+                if (strip.HasTimeWarp)
+                    writer.WriteAttributeString("timeMidpoint", XmlConvert.ToString(strip.timeMidpoint));
                 writer.WriteAttributeString("blendMode", strip.blendMode.ToString());
                 writer.WriteAttributeString("reverse", XmlConvert.ToString(strip.reverse));
                 writer.WriteAttributeString("clipStart", XmlConvert.ToString(strip.clipStart));
@@ -1180,6 +1422,9 @@ namespace Timeline
                     writer.WriteStartElement("keyframe");
                     writer.WriteAttributeString("time", XmlConvert.ToString(pair.Key));
                     channel.target.WriteValueToXml(writer, pair.Value.value);
+                    if (pair.Value.kind != KeyframeKind.Keyframe)
+                        writer.WriteAttributeString("kind", pair.Value.kind.ToString());
+                    WriteHandles(pair.Value, writer);
                     foreach (UnityEngine.Keyframe curveKey in pair.Value.curve.keys)
                     {
                         writer.WriteStartElement("curveKeyframe");
@@ -1195,14 +1440,15 @@ namespace Timeline
             }
         }
 
-        private MotionClip ReadClip(XmlNode node, string name, float length, List<KeyValuePair<int, ObjectCtrlInfo>> dic)
+        private MotionClip ReadClip(XmlNode node, string name, float length, List<KeyValuePair<int, ObjectCtrlInfo>> dic,
+            Func<XmlNode, Interpolable> resolve = null)
         {
             var clip = new MotionClip { name = name, length = length };
             foreach (XmlNode channelNode in node.ChildNodes)
             {
                 if (channelNode.Name != "interpolable")
                     continue;
-                Interpolable target = ResolveInterpolable(channelNode, dic);
+                Interpolable target = resolve == null ? ResolveInterpolable(channelNode, dic) : resolve(channelNode);
                 if (target == null)
                     continue;
 
@@ -1224,7 +1470,14 @@ namespace Timeline
                                 XmlConvert.ToSingle(curveNode.Attributes["outTangent"].Value)));
                     }
                     if (channel.keyframes.ContainsKey(time) == false)
-                        channel.keyframes.Add(time, new Keyframe(target.ReadValueFromXml(keyframeNode), target, curve));
+                    {
+                        var key = new Keyframe(target.ReadValueFromXml(keyframeNode), target, curve);
+                        string kind = keyframeNode.Attributes["kind"]?.Value;
+                        if (kind != null && Enum.IsDefined(typeof(KeyframeKind), kind))
+                            key.kind = (KeyframeKind)Enum.Parse(typeof(KeyframeKind), kind);
+                        ReadHandles(key, keyframeNode);
+                        channel.keyframes.Add(time, key);
+                    }
                 }
                 if (channel.keyframes.Count != 0)
                     clip.channels.Add(channel);
@@ -1315,6 +1568,12 @@ namespace Timeline
                         strip.blendIn = XmlConvert.ToSingle(stripNode.Attributes["blendIn"].Value);
                     if (stripNode.Attributes["blendOut"] != null)
                         strip.blendOut = XmlConvert.ToSingle(stripNode.Attributes["blendOut"].Value);
+                    if (stripNode.Attributes["timeMidpoint"] != null)
+                    {
+                        float midpoint = XmlConvert.ToSingle(stripNode.Attributes["timeMidpoint"].Value);
+                        if (!float.IsNaN(midpoint))
+                            strip.timeMidpoint = Mathf.Clamp(midpoint, 0.25f, 0.75f);
+                    }
                     if (stripNode.Attributes["blendMode"] != null)
                     {
                         try

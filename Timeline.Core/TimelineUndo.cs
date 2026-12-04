@@ -43,6 +43,7 @@ namespace Timeline
         private sealed class StripState
         {
             public Nla.MotionStrip strip;
+            public Nla.MotionClip clip;
             public string clipName;
             public float clipLength;
             public float start;
@@ -50,6 +51,7 @@ namespace Timeline
             public float influence;
             public float blendIn;
             public float blendOut;
+            public float timeMidpoint;
             public int repeat;
             public int lane;
             public bool enabled;
@@ -86,6 +88,7 @@ namespace Timeline
             public List<TrackState> tracks;
             public List<TrackTreeState> trackTree;
             public List<StripState> strips;
+            public List<Nla.MotionClip> clips;
             /// <summary>The strip being edited then, and the tracks' own keys it had put aside.</summary>
             public Nla.MotionStrip tweak;
             public List<KeyValuePair<Interpolable, KeyValuePair<float, Keyframe>[]>> tweakStash;
@@ -206,7 +209,7 @@ namespace Timeline
             return new HistoryState
             {
                 tracks = tracks, trackTree = CaptureTrackTree(_interpolablesTree.tree),
-                strips = CaptureStrips(), markers = markers, label = label,
+                strips = CaptureStrips(), clips = new List<Nla.MotionClip>(_clips), markers = markers, label = label,
                 tweak = _tweakStrip,
                 tweakStash = _tweakStash.Select(p => new KeyValuePair<Interpolable, KeyValuePair<float, Keyframe>[]>(p.Key,
                         p.Value.Select(k => new KeyValuePair<float, Keyframe>(k.Key, new Keyframe(k.Value))).ToArray())).ToList(),
@@ -261,12 +264,14 @@ namespace Timeline
                 {
                     strip = strip,
                     clipName = strip.clip.name,
+                    clip = strip.clip,
                     clipLength = strip.clip.length,
                     start = strip.start,
                     scale = strip.scale,
                     influence = strip.influence,
                     blendIn = strip.blendIn,
                     blendOut = strip.blendOut,
+                    timeMidpoint = strip.timeMidpoint,
                     repeat = strip.repeat,
                     lane = strip.lane,
                     enabled = strip.enabled,
@@ -315,6 +320,7 @@ namespace Timeline
             foreach (StripState state in states)
             {
                 Nla.MotionStrip strip = state.strip;
+                strip.clip = state.clip;
                 strip.clip.name = state.clipName;
                 strip.clip.length = state.clipLength;
                 strip.start = state.start;
@@ -322,6 +328,7 @@ namespace Timeline
                 strip.influence = state.influence;
                 strip.blendIn = state.blendIn;
                 strip.blendOut = state.blendOut;
+                strip.timeMidpoint = state.timeMidpoint;
                 strip.repeat = state.repeat;
                 strip.lane = state.lane;
                 strip.enabled = state.enabled;
@@ -398,6 +405,8 @@ namespace Timeline
                 }
 
                 RestoreTrackTree(state.trackTree);
+                _clips.Clear();
+                _clips.AddRange(state.clips);
                 RestoreStrips(state.strips);
                 // Tweak mode as it was: the strip then being edited, and the tracks' own keys put aside.
                 _tweakStrip = state.tweak != null && _strips.Contains(state.tweak) ? state.tweak : null;

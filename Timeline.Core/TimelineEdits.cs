@@ -15,6 +15,50 @@ namespace Timeline
     /// </summary>
     public partial class Timeline
     {
+        private int InsertBreakdownPose(float time, float weight)
+        {
+            var entries = new List<KeyValuePair<Interpolable, Keyframe>>();
+            foreach (Interpolable track in _selectedInterpolables.Distinct())
+            {
+                if (!track.enabled || FindOccupant(track, time, null) != null)
+                    continue;
+
+                Keyframe before = null;
+                Keyframe after = null;
+                foreach (KeyValuePair<float, Keyframe> pair in track.keyframes)
+                {
+                    if (pair.Key > time)
+                    {
+                        after = pair.Value;
+                        break;
+                    }
+                    before = pair.Value;
+                }
+
+                if (before?.value == null || after?.value == null ||
+                    before.value.GetType() != after.value.GetType() || !Nla.ValueBlend.IsBlendable(before.value))
+                    continue;
+
+                object value = Nla.ValueBlend.Lerp(before.value, after.value, weight);
+                var key = new Keyframe(value, track, new AnimationCurve(before.curve.keys))
+                {
+                    kind = KeyframeKind.Breakdown
+                };
+                entries.Add(new KeyValuePair<Interpolable, Keyframe>(track, key));
+            }
+
+            if (entries.Count == 0)
+                return 0;
+            RecordUndo("Insert breakdown pose");
+            foreach (KeyValuePair<Interpolable, Keyframe> entry in entries)
+            {
+                entry.Key.keyframes.Add(time, entry.Value);
+                HandleMath.Convert(entry.Key.keyframes);
+            }
+            UpdateGrid();
+            return entries.Count;
+        }
+
         #region Playhead
 
         /// <summary>

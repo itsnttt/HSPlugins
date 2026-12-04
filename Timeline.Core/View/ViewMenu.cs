@@ -511,6 +511,21 @@ namespace Timeline
                 keyItems.AddRange(new List<MenuItem>
                 {
                     new MenuItem { label = "Insert key at playhead", kb = "I", act = () => T.KeySelectedTracks() },
+                    new MenuItem { label = "Save selected channels as pose…", disabled = T._selectedOCI == null || T._selectedInterpolables.Count == 0,
+                        act = () => TransferMotionClip(null, null, 0f, -1, pose: true, savePose: true) },
+                    new MenuItem { label = "Key saved pose at playhead…", disabled = T._selectedOCI == null,
+                        act = () => TransferMotionClip(null, T._selectedOCI, FrameSnap(T._playbackTime), -1, pose: true) },
+                    new MenuItem
+                    {
+                        label = "Insert breakdown pose",
+                        disabled = T._selectedInterpolables.Count == 0,
+                        sub = new List<MenuItem>
+                        {
+                            new MenuItem { label = "25% toward next pose", act = () => InsertBreakdownPose(0.25f) },
+                            new MenuItem { label = "50% toward next pose", act = () => InsertBreakdownPose(0.5f) },
+                            new MenuItem { label = "75% toward next pose", act = () => InsertBreakdownPose(0.75f) }
+                        }
+                    },
                     new MenuItem { label = "Copy", kb = "Ctrl+C", act = () => T.CopyKeyframes(), disabled = any == false },
                     new MenuItem { label = "Paste at playhead", kb = "Ctrl+V", act = () => T.PasteKeyframes() },
                     new MenuItem { label = "Cut", kb = "Ctrl+X", act = () => { T.CutKeyframes(); Touch(); }, disabled = any == false },
@@ -548,6 +563,18 @@ namespace Timeline
                 keyItems.Add(new MenuItem { label = "Randomize…", disabled = any == false, act = OpenRandomize });
                 keyItems.Add(new MenuItem { label = "Saved curves", disabled = activeKey == null, sub = activeKey == null ? null : SavedCurveItems(activeKey) });
                 return keyItems;
+            }
+
+            private void InsertBreakdownPose(float weight)
+            {
+                int count = T.InsertBreakdownPose(FrameSnap(T._playbackTime), weight);
+                if (count > 0)
+                {
+                    T.RefreshInterpolation();
+                    Touch();
+                }
+                Toast(count == 0 ? "Select channels with keys on both sides of an empty frame." :
+                    "Breakdown pose keyed on " + count + " channel(s).");
             }
 
             private List<MenuItem> ChannelItems()
