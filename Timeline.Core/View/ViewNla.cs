@@ -418,6 +418,7 @@ namespace Timeline
                 {
                     new MenuItem { label = "Duplicate", kb = "Shift+D", disabled = none, act = () => T.DuplicateSelectedStrips(false) },
                     new MenuItem { label = "Duplicate linked", disabled = none, act = () => T.DuplicateSelectedStrips(true) },
+                    new MenuItem { label = "Crossfade overlap", disabled = T._selectedStrips.Count != 2, act = CrossfadeStrips },
                     new MenuItem { label = "Split at playhead", kb = "Y", disabled = none, act = () => T.SplitStrip(s, FrameSnap(T._playbackTime)) },
                     new MenuItem { label = "Mute or unmute", kb = "H", disabled = none, act = () => ToggleSelectedStrips() },
                     new MenuItem { label = "Delete", kb = "X", disabled = none, act = () => T.RemoveSelectedStrips() },
@@ -429,6 +430,13 @@ namespace Timeline
                     new MenuItem { label = "Repeat", disabled = none, sub = repeats },
                     new MenuItem { label = "Blend", disabled = none, sub = blends }
                 };
+            }
+
+            private void CrossfadeStrips()
+            {
+                if (T.CrossfadeSelectedStrips(out string message))
+                    Touch();
+                Toast(message);
             }
 
             /// <summary>A lane's menu: its settings, a strip of a clip the object has, and deleting it.</summary>

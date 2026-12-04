@@ -609,6 +609,67 @@ namespace Timeline
         /// own (Blender's Duplicate), or sharing this one's, so editing either edits both (its Linked
         /// Duplicate).
         /// </summary>
+        private bool CrossfadeSelectedStrips(out string message)
+        {
+            if (_selectedStrips.Count != 2)
+            {
+                message = "Select two overlapping strips.";
+                return false;
+            }
+
+            MotionStrip outgoing = _selectedStrips[0];
+            MotionStrip incoming = _selectedStrips[1];
+            if (outgoing.clip == null || incoming.clip == null ||
+                outgoing.clip.length <= 0f || incoming.clip.length <= 0f)
+            {
+                message = "Both strips need a clip with animation.";
+                return false;
+            }
+            if (incoming.start < outgoing.start)
+            {
+                MotionStrip earlier = incoming;
+                incoming = outgoing;
+                outgoing = earlier;
+            }
+
+            float overlap = outgoing.end - incoming.start;
+            if (outgoing.owner != incoming.owner || incoming.lane <= outgoing.lane ||
+                incoming.start <= outgoing.start || overlap <= 0.001f || incoming.end <= outgoing.end)
+            {
+                message = "Overlap two strips on the same object, with the later strip on a higher lane and extending past the first.";
+                return false;
+            }
+
+            NlaStack stack = FindStack(incoming.owner);
+            if (!outgoing.enabled || !incoming.enabled || LaneLocked(incoming) ||
+                (_tweakStrip != null && _tweakStrip.owner == incoming.owner) ||
+                (stack != null && (!stack.Plays(outgoing.lane) || !stack.Plays(incoming.lane))))
+            {
+                message = "Both strips must play. Unlock the incoming lane and finish editing clip keys first.";
+                return false;
+            }
+
+            // A full outgoing value under the incoming Replace is already a crossfade.
+            // Fading both would mix in the rest pose and cause a dip in the overlap.
+            if (outgoing.blendMode != StripBlendMode.Replace || incoming.blendMode != StripBlendMode.Replace ||
+                outgoing.influence < 0.999f || incoming.influence < 0.999f ||
+                outgoing.influenceKeys.Count != 0 || incoming.influenceKeys.Count != 0 ||
+                outgoing.blendOut > 0.001f || outgoing.start + outgoing.blendIn > incoming.start ||
+                incoming.end - incoming.blendOut < outgoing.end)
+            {
+                message = "Crossfade needs two full-influence Replace strips without other fades in the overlap.";
+                return false;
+            }
+
+            if (Mathf.Approximately(incoming.blendIn, overlap) == false)
+            {
+                RecordUndo("Crossfade strips");
+                incoming.blendIn = overlap;
+            }
+            message = "Crossfade set to the overlap.";
+            return true;
+        }
+
         private void DuplicateSelectedStrips(bool linked)
         {
             MotionStrip[] sources = _selectedStrips.ToArray();
