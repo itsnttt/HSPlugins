@@ -870,12 +870,33 @@ namespace Timeline
             #endregion
 
             #region Row input
+            /// <summary>The track a Shift click selects from: the last one clicked without selecting a range.</summary>
+            private Interpolable _rangeAnchor;
+
+            /// <summary>Selects the tracks from the anchor to this one. False when either does not exist in the displayed list.</summary>
+            private bool SelectInterpolableRange(Interpolable track, bool add)
+            {
+                List<Interpolable> listed = _rows.Where(x => x.type == RowType.Track).Select(x => x.tr).ToList();
+                int start = listed.IndexOf(_rangeAnchor);
+                int end = listed.IndexOf(track);
+                if (start == -1 || end == -1)
+                    return false;
+                List<Interpolable> range = listed.GetRange(Mathf.Min(start, end), Mathf.Abs(end - start) + 1);
+                if (start > end)
+                    range.Reverse();
+                if (add)
+                    range = T._selectedInterpolables.Except(range).Concat(range).ToList();
+                T.SelectInterpolable(range.ToArray());
+                return true;
+            }
+
             private void RowDown(RowView v, PointerEventData e)
             {
                 Row r = v.row;
                 if (r == null)
                     return;
                 bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+                bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
                 if (r.type == RowType.AudioHead || r.type == RowType.AudioLane)
                 {
                     if (e.button == PointerEventData.InputButton.Right)
@@ -899,6 +920,10 @@ namespace Timeline
                 {
                     case RowType.Axis:
                     case RowType.Track:
+                        if (shift && SelectInterpolableRange(r.tr, ctrl))
+                            break;
+                        // If no valid anchor exists, or the anchor is hidden, treat this as a normal click.
+                        _rangeAnchor = r.tr;
                         if (ctrl)
                             T.SelectAddInterpolable(r.tr);
                         else
