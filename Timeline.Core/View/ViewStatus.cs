@@ -28,7 +28,7 @@ namespace Timeline
                 { "dope", new[] { "[Click] select", "[Ctrl]+click add to selection", "[Drag] move", "[Middle] add key", "[Ctrl]+middle delete", "[Shift] flips snapping", "[Scroll] rows · [Ctrl]+scroll zoom", "[Right-click] menu" } },
                 { "graph", new[] { "[Drag] a key or handle", "[Ctrl] time only", "[Alt] value only", "[Scroll] zoom", "[Alt]+drag pan", "[Home] fit", "[F] frame selected" } },
                 { "nla", new[] { "[Drag] a strip to move it, up or down to change lane", "[Drag] its ends to stretch", "[Shift+D] duplicate", "[Y] split", "[X] delete" } },
-                { "chan", new[] { "[Click] select track", "[Ctrl]+click add", "Eye: show in Graph", "Lock: stop edits", "[Right-click] rename, group" } },
+                { "chan", new[] { "[Click] select track", "[Ctrl]+click add", "[Shift]+click select range", "[Ctrl+Shift]+click add range", "Eye: show in Graph", "Lock: stop edits", "[Right-click] rename, group" } },
                 { "props", new[] { "Type a value and press [Enter]", "[Esc] leaves the field" } },
             };
 
